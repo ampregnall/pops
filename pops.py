@@ -91,20 +91,36 @@ def get_indices_in_target_order(ref_list, target_names):
 ### --------------------------------- READING DATA --------------------------------- ###
 
 def read_gene_annot_df(gene_annot_path):
-    gene_annot_df = pd.read_csv(gene_annot_path, delim_whitespace=True).set_index("ENSGID")
+    gene_annot_df = pd.read_csv(gene_annot_path, sep=r"\s+").set_index("ENSGID")
     gene_annot_df["CHR"] = gene_annot_df["CHR"].astype(str)
     return gene_annot_df
 
 
 def read_magma(magma_prefix, use_magma_covariates, use_magma_error_cov):
     ### Get Y and Y_ids
-    magma_df = pd.read_csv(magma_prefix + ".genes.out", delim_whitespace=True)
+    magma_df = pd.read_csv(magma_prefix + ".genes.out", sep=r"\s+")
+    print("WHAT ARE THE DATA TYPES IN MAGMA_DF...")
+    print(magma_df.dtypes) # What is GENE
     Y = magma_df.ZSTAT.values
-    Y_ids = magma_df.GENE.values
+    Y_ids = magma_df.GENE.values.astype(str)
     if use_magma_covariates is not None or use_magma_error_cov is not None:
         ### Get covariates and error_cov
         sigmas, gene_metadata = munge_magma_covariance_metadata(magma_prefix + ".genes.raw")
+        print("WHAT ARE THE DATA TYPES IN GENE_METADATA...")
+        print(gene_metadata.dtypes)
+
         cov_df = build_control_covariates(gene_metadata)
+        cov_df.index = pd.Index(cov_df.index).astype(str)
+        print("WHAT ARE THE DATA TYPES OF COV_DF")
+        print(cov_df.dtypes)
+        
+        y_idx = pd.Index(Y_ids).astype(str)
+        c_idx = pd.Index(cov_df.index).astype(str)
+        print("Same set of IDs?", set(y_idx) == set(c_idx))
+        print("Same order?", (y_idx.values == c_idx.values).all())
+        print("Only in Y (first 10):", y_idx.difference(c_idx)[:10].tolist())
+        print("Only in cov (first 10):", c_idx.difference(y_idx)[:10].tolist())
+        print("First 10 mismatched pairs:",[(a,b) for a,b in zip(y_idx[:10], c_idx[:10]) if a!=b])
         ### Process
         assert (cov_df.index.values == Y_ids).all(), "Covariate ids and Y ids don't match."
         covariates = cov_df.values
@@ -727,6 +743,14 @@ def main(config_dict):
         Y, covariates, error_cov, Y_ids = read_magma(config_dict["magma_prefix"],
                                                      config_dict["use_magma_covariates"],
                                                      config_dict["use_magma_error_cov"])
+        keep = np.isin(Y_ids, gene_annot_df.index)
+    if not keep.all():
+        logging.info(f"Dropping {(~keep).sum()} MAGMA genes absent from gene_annot")
+        Y, Y_ids = Y[keep], np.asarray(Y_ids)[keep]
+    if covariates is not None:
+        covariates = covariates[keep]
+    if error_cov is not None:
+        error_cov = error_cov[keep][:, keep]   # works for dense or scipy sparse
         if config_dict["use_magma_covariates"] == True:
             logging.info("Using MAGMA covariates.")
         else:
